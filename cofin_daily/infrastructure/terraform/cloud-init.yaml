@@ -1,0 +1,169 @@
+#cloud-config
+# CoFin Daily - Cloud Init Configuration
+# Automatically installs and configures k3s Kubernetes cluster
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - curl
+  - wget
+  - git
+  - vim
+  - htop
+  - net-tools
+  - jq
+  - ca-certificates
+  - apt-transport-https
+  - software-properties-common
+  - nfs-common
+
+write_files:
+  # K3s configuration
+  - path: /etc/rancher/k3s/config.yaml
+    content: |
+      write-kubeconfig-mode: "0644"
+      tls-san:
+        - "cofindaily.yourdomain.com"
+      disable:
+        - traefik
+      cluster-init: true
+    owner: root:root
+    permissions: '0644'
+
+  # System tuning for production
+  - path: /etc/sysctl.d/99-kubernetes.conf
+    content: |
+      net.bridge.bridge-nf-call-iptables=1
+      net.bridge.bridge-nf-call-ip6tables=1
+      net.ipv4.ip_forward=1
+      fs.inotify.max_user_watches=524288
+      fs.inotify.max_user_instances=512
+      net.ipv4.tcp_keepalive_time=600
+      net.ipv4.tcp_keepalive_intvl=60
+      net.ipv4.tcp_keepalive_probes=3
+    owner: root:root
+    permissions: '0644'
+
+  # Docker daemon configuration (in case needed)
+  - path: /etc/docker/daemon.json
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+    owner: root:root
+    permissions: '0644'
+
+runcmd:
+  # Update system
+  - apt-get update
+  - apt-get upgrade -y
+  
+  # Apply sysctl settings
+  - sysctl -p /etc/sysctl.d/99-kubernetes.conf
+  
+  # Create necessary directories
+  - mkdir -p /etc/rancher/k3s
+  - mkdir -p /var/lib/rancher/k3s
+  - mkdir -p /home/ubuntu/.kube
+  
+  # Install k3s
+  - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=${k3s_version} sh -s - server --disable traefik
+  
+  # Wait for k3s to be ready
+  - sleep 30
+  - until kubectl get nodes; do sleep 5; done
+  
+  # Copy kubeconfig for ubuntu user
+  - cp /etc/rancher/k3s/k3s.yaml /home/ubuntu/.kube/config
+  - chown -R ubuntu:ubuntu /home/ubuntu/.kube
+  - chmod 600 /home/ubuntu/.kube/config
+  
+  # Install Helm
+  - curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+  
+  # Add Helm repositories
+  - helm repo add stable https://charts.helm.sh/stable
+  - helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+  - helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+  - helm repo add grafana https://grafana.github.io/helm-charts
+  - helm repo update
+  
+  # Install Nginx Ingress Controller
+  - helm install ingress-nginx ingress-nginx/ingress-nginx --namespace ingress-nginx --create-namespace --set controller.service.type=LoadBalancer
+  
+  # Install cert-manager for Let's Encrypt SSL
+  - kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.13.0/cert-manager.yaml
+  
+  # Wait for cert-manager to be ready
+  - sleep 60
+  
+  # Create cofin_daily namespace
+  - kubectl create namespace cofin_daily
+  
+  # Format and mount block volume
+  - |
+    if [ -b /dev/oracleoci/oraclevdb ]; then
+      mkfs.ext4 /dev/oracleoci/oraclevdb
+      mkdir -p /mnt/data
+      mount /dev/oracleoci/oraclevdb /mnt/data
+      echo '/dev/oracleoci/oraclevdb /mnt/data ext4 defaults,nofail 0 2' >> /etc/fstab
+    fi
+  
+  # Create persistent volume directories
+  - mkdir -p /mnt/data/postgres
+  - mkdir -p /mnt/data/redis
+  - mkdir -p /mnt/data/prometheus
+  - mkdir -p /mnt/data/grafana
+  
+  # Install kubectl autocompletion
+  - echo 'source <(kubectl completion bash)' >> /home/ubuntu/.bashrc
+  - echo 'alias k=kubectl' >> /home/ubuntu/.bashrc
+  - echo 'complete -o default -F __start_kubectl k' >> /home/ubuntu/.bashrc
+  
+  # Install k9s (Kubernetes CLI management tool)
+  - |
+    curl -sS https://webinstall.dev/k9s | bash
+    mv ~/.local/bin/k9s /usr/local/bin/
+  
+  # Set hostname
+  - hostnamectl set-hostname cofin_daily-k3s
+  
+  # Configure firewall
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw allow 6443/tcp
+  - ufw allow 30000:32767/tcp
+  - echo "y" | ufw enable
+
+final_message: |
+  ====================================================
+  ✅ CoFin Daily K3s Cluster Setup Complete!
+  ====================================================
+  
+  The system has been configured and is ready!
+  
+  K3s Version: ${k3s_version}
+  Kubeconfig: /home/ubuntu/.kube/config
+  
+  Installed Components:
+  - K3s Kubernetes
+  - Helm 3
+  - Nginx Ingress Controller
+  - Cert-Manager (Let's Encrypt)
+  
+  To access the cluster:
+  1. SSH: ssh ubuntu@<instance-ip>
+  2. Get kubeconfig: cat /home/ubuntu/.kube/config
+  
+  Next steps:
+  - Deploy CoFin Daily application
+  - Configure DNS
+  - Setup SSL certificates
+  
+  ====================================================

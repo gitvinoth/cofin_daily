@@ -1,0 +1,83 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: data-ingestor-config
+  namespace: cofin_daily
+data:
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  POSTGRES_HOST: "postgres"
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: "cofin_daily"
+  POSTGRES_USER: "cofin_daily"
+  LOG_LEVEL: "info"
+  # Symbols to track
+  CRYPTO_SYMBOLS: "BTC-USD,ETH-USD,BNB-USD,XRP-USD,ADA-USD,SOL-USD,DOT-USD,DOGE-USD,MATIC-USD,LTC-USD"
+  STOCK_SYMBOLS: "AAPL,GOOGL,MSFT,AMZN,TSLA,META,NVDA,AMD,NFLX,DIS"
+  FOREX_SYMBOLS: "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD"
+  # Polling intervals (seconds)
+  COINGECKO_POLL_INTERVAL: "120"
+  PRICE_UPDATE_INTERVAL: "5"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-ingestor
+  namespace: cofin_daily
+  labels:
+    app: data-ingestor
+    component: ingestor
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: data-ingestor
+  template:
+    metadata:
+      labels:
+        app: data-ingestor
+        component: ingestor
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+      - name: data-ingestor
+        image: yourdockerhubusername/cofin_daily-data-ingestor:latest
+        imagePullPolicy: Always
+        envFrom:
+        - configMapRef:
+            name: data-ingestor-config
+        - secretRef:
+            name: api-keys
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 9090
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 9090
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+      restartPolicy: Always

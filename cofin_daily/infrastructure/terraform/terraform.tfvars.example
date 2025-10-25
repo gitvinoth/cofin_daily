@@ -1,0 +1,31 @@
+# FinPulse - Terraform Variables Example
+# Copy this file to terraform.tfvars and fill in your values
+
+# Oracle Cloud Configuration
+# Get these from: https://cloud.oracle.com/identity/domains/my-profile
+tenancy_ocid     = "ocid1.tenancy.oc1..example"
+user_ocid        = "ocid1.user.oc1..example"
+fingerprint      = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+private_key_path = "~/.oci/oci_api_key.pem"
+
+# Region - Choose from: https://docs.oracle.com/en-us/iaas/Content/General/Concepts/regions.htm
+# Examples: us-ashburn-1, us-phoenix-1, eu-frankfurt-1, ap-mumbai-1
+region = "us-ashburn-1"
+
+# Compartment - Create one in OCI Console if needed
+compartment_id = "ocid1.compartment.oc1..example"
+
+# SSH Key - Path to your SSH public key
+ssh_public_key_path = "~/.ssh/id_rsa.pub"
+
+# Environment
+environment = "production"
+
+# K3s Version (check latest: https://github.com/k3s-io/k3s/releases)
+k3s_version = "v1.28.5+k3s1"
+
+# Enable monitoring stack
+enable_monitoring = true
+
+# Enable ingress controller
+enable_ingress = true

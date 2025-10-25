@@ -1,0 +1,165 @@
+version: '3.8'
+
+services:
+  # PostgreSQL with TimescaleDB
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: cofin_daily-postgres
+    environment:
+      POSTGRES_DB: cofin_daily
+      POSTGRES_USER: cofin_daily
+      POSTGRES_PASSWORD: password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/kubernetes/deployments/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - cofin_daily-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cofin_daily"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: cofin_daily-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - cofin_daily-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cofin_daily-backend
+    environment:
+      NODE_ENV: development
+      PORT: 8000
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: cofin_daily
+      POSTGRES_USER: cofin_daily
+      POSTGRES_PASSWORD: password
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY}
+      CORS_ORIGIN: http://localhost:3000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - cofin_daily-network
+    restart: unless-stopped
+
+  # Data Ingestor
+  data-ingestor:
+    build:
+      context: ./data-ingestor
+      dockerfile: Dockerfile
+    container_name: cofin_daily-data-ingestor
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: cofin_daily
+      POSTGRES_USER: cofin_daily
+      POSTGRES_PASSWORD: password
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY}
+      LOG_LEVEL: info
+    volumes:
+      - ./data-ingestor/src:/app/src
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - cofin_daily-network
+    restart: unless-stopped
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: cofin_daily-frontend
+    environment:
+      REACT_APP_API_URL: http://localhost:8000/api
+      REACT_APP_WS_URL: ws://localhost:8000/ws
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - cofin_daily-network
+    restart: unless-stopped
+
+  # Prometheus
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: cofin_daily-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    networks:
+      - cofin_daily-network
+    restart: unless-stopped
+
+  # Grafana
+  grafana:
+    image: grafana/grafana:latest
+    container_name: cofin_daily-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: redis-datasource
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    depends_on:
+      - prometheus
+    networks:
+      - cofin_daily-network
+    restart: unless-stopped
+
+networks:
+  cofin_daily-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:

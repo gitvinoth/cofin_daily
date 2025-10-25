@@ -1,0 +1,220 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: postgres-pv
+  namespace: cofin_daily
+spec:
+  capacity:
+    storage: 50Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-storage
+  hostPath:
+    path: /mnt/data/postgres
+    type: DirectoryOrCreate
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  namespace: cofin_daily
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: local-storage
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-config
+  namespace: cofin_daily
+data:
+  POSTGRES_DB: cofin_daily
+  POSTGRES_USER: cofin_daily
+  PGDATA: /var/lib/postgresql/data/pgdata
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: cofin_daily
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: "ChangeMeInProduction123!"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: cofin_daily
+  labels:
+    app: postgres
+    component: database
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+        component: database
+    spec:
+      containers:
+      - name: postgres
+        image: timescale/timescaledb:latest-pg16
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5432
+          name: postgres
+          protocol: TCP
+        envFrom:
+        - configMapRef:
+            name: postgres-config
+        - secretRef:
+            name: postgres-secret
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+        - name: init-script
+          mountPath: /docker-entrypoint-initdb.d
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "500m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+        livenessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U cofin_daily
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - pg_isready -U cofin_daily
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+      volumes:
+      - name: postgres-storage
+        persistentVolumeClaim:
+          claimName: postgres-pvc
+      - name: init-script
+        configMap:
+          name: postgres-init-script
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: cofin_daily
+  labels:
+    app: postgres
+spec:
+  type: ClusterIP
+  ports:
+  - port: 5432
+    targetPort: 5432
+    protocol: TCP
+    name: postgres
+  selector:
+    app: postgres
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-script
+  namespace: cofin_daily
+data:
+  init.sql: |
+    -- Create TimescaleDB extension
+    CREATE EXTENSION IF NOT EXISTS timescaledb;
+    
+    -- Create price_data table
+    CREATE TABLE IF NOT EXISTS price_data (
+        time TIMESTAMPTZ NOT NULL,
+        symbol VARCHAR(20) NOT NULL,
+        asset_type VARCHAR(10) NOT NULL,
+        price DECIMAL(20,8),
+        volume DECIMAL(20,8),
+        market_cap DECIMAL(20,2),
+        change_24h DECIMAL(10,4),
+        PRIMARY KEY (time, symbol)
+    );
+    
+    -- Convert to hypertable
+    SELECT create_hypertable('price_data', 'time', if_not_exists => TRUE);
+    
+    -- Create indexes
+    CREATE INDEX IF NOT EXISTS idx_symbol_time ON price_data (symbol, time DESC);
+    CREATE INDEX IF NOT EXISTS idx_asset_type ON price_data (asset_type);
+    
+    -- Create retention policy (keep data for 1 year)
+    SELECT add_retention_policy('price_data', INTERVAL '365 days', if_not_exists => TRUE);
+    
+    -- Create users table
+    CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        email VARCHAR(255) UNIQUE NOT NULL,
+        username VARCHAR(100) UNIQUE NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    
+    -- Create portfolios table
+    CREATE TABLE IF NOT EXISTS portfolios (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id),
+        name VARCHAR(100) NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    
+    -- Create portfolio_holdings table
+    CREATE TABLE IF NOT EXISTS portfolio_holdings (
+        id SERIAL PRIMARY KEY,
+        portfolio_id INTEGER REFERENCES portfolios(id),
+        symbol VARCHAR(20) NOT NULL,
+        asset_type VARCHAR(10) NOT NULL,
+        quantity DECIMAL(20,8) NOT NULL,
+        purchase_price DECIMAL(20,8),
+        purchase_date TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    
+    -- Create alerts table
+    CREATE TABLE IF NOT EXISTS alerts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id),
+        symbol VARCHAR(20) NOT NULL,
+        alert_type VARCHAR(20) NOT NULL,
+        target_price DECIMAL(20,8),
+        condition VARCHAR(10),
+        active BOOLEAN DEFAULT true,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    
+    -- Grant permissions
+    GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO cofin_daily;
+    GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO cofin_daily;
